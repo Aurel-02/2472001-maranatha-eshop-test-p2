@@ -3,6 +3,8 @@ import type { Pool } from "mysql2/promise";
 import { createPool } from "mysql2/promise";
 import { setupTestDb, getTestPool, teardownTestDb, resetToSeed } from "./setup";
 import { buildApp } from "../src/app";
+import { insertWithUniqueCode } from "../src/routes/orders";
+import { adminToken, ADMIN_COOKIE } from "../src/lib/auth";
 import { memberToken, MEMBER_COOKIE } from "../src/lib/member-session";
 import type { Env } from "../src/env";
 
@@ -196,5 +198,140 @@ describe("POST /api/orders", () => {
     const app = buildApp({ pool, env });
     const res = await app.request("/api/orders/ORD-UNKNOWNX");
     expect(res.status).toBe(404);
+  });
+
+  test("order guest menyimpan member_id null", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+
+    const res = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: products[0]!.id, qty: 1 }],
+      }),
+    });
+    expect(res.status).toBe(201);
+    const { code } = (await res.json()) as { code: string };
+
+    const [rows] = await pool.query<{ member_id: number | null }[]>(
+      "SELECT member_id FROM orders WHERE code = ?",
+      [code]
+    );
+    expect(rows[0]!.member_id).toBeNull();
+  });
+
+  test("edge qty 99 diterima, qty 100 dan productId <= 0 ditolak VALIDATION", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const p = products[0]!;
+
+    // naikkan stok supaya cukup untuk test qty 99
+    await pool.query("UPDATE products SET stock = 120 WHERE id = ?", [p.id]);
+
+    const res99 = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: p.id, qty: 99 }],
+      }),
+    });
+    expect(res99.status).toBe(201);
+
+    const res100 = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: p.id, qty: 100 }],
+      }),
+    });
+    expect(res100.status).toBe(400);
+    expect(((await res100.json()) as { error: string }).error).toBe("VALIDATION");
+
+    for (const badId of [0, -1]) {
+      const resBad = await app.request("/api/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...validCustomer,
+          items: [{ productId: badId, qty: 1 }],
+        }),
+      });
+      expect(resBad.status).toBe(400);
+      expect(((await resBad.json()) as { error: string }).error).toBe("VALIDATION");
+    }
+  });
+
+  test("createdAt dan paidAt berupa ISO string", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+
+    const createRes = await app.request("/api/orders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...validCustomer,
+        items: [{ productId: products[0]!.id, qty: 1 }],
+      }),
+    });
+    const { code } = (await createRes.json()) as { code: string };
+
+    // sebelum approve: createdAt ISO string, paidAt null
+    const pendingRes = await app.request(`/api/orders/${code}`);
+    const pending = (await pendingRes.json()) as { createdAt: string; paidAt: string | null };
+    expect(new Date(pending.createdAt).toISOString()).toBe(pending.createdAt);
+    expect(pending.paidAt).toBeNull();
+
+    // ambil id order lalu approve sebagai admin
+    const [rows] = await pool.query<{ id: number }[]>(
+      "SELECT id FROM orders WHERE code = ?",
+      [code]
+    );
+    const adminCookie = `${ADMIN_COOKIE}=${adminToken(env.adminSessionSecret)}`;
+    const approveRes = await app.request(`/api/admin/orders/${rows[0]!.id}/approve`, {
+      method: "POST",
+      headers: { cookie: adminCookie },
+    });
+    expect(approveRes.status).toBe(200);
+
+    // setelah approve: paidAt juga ISO string
+    const paidRes = await app.request(`/api/orders/${code}`);
+    const paid = (await paidRes.json()) as { createdAt: string; paidAt: string | null };
+    expect(paid.paidAt).not.toBeNull();
+    expect(new Date(paid.paidAt!).toISOString()).toBe(paid.paidAt!);
+  });
+
+  test("kode order bentrok (ER_DUP_ENTRY) otomatis retry", async () => {
+    await resetToSeed();
+
+    // sisipkan satu order dengan kode tertentu biar memicu duplicate entry
+    await pool.query(
+      `INSERT INTO orders (code, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, total, status)
+       VALUES ('ORD-DUPTEST1', 'A', 'a@b.co', '081234', 'Jalan Test No 1', 1000, 0, 1000, 'pending')`
+    );
+
+    const daftarKode = ["ORD-DUPTEST1", "ORD-DUPTEST2"];
+    let idx = 0;
+
+    const insertedId = await insertWithUniqueCode(
+      async (code) => {
+        const [res] = await pool.query<any>(
+          `INSERT INTO orders (code, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, total, status)
+           VALUES (?, 'B', 'b@b.co', '081234', 'Jalan Test No 2', 1000, 0, 1000, 'pending')`,
+          [code]
+        );
+        return res.insertId as number;
+      },
+      () => daftarKode[idx++]!
+    );
+
+    expect(insertedId).toBeGreaterThan(0);
+    expect(idx).toBe(2);
   });
 });

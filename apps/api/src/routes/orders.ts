@@ -10,6 +10,27 @@ import { createOrderSchema } from "shared";
 
 type OrderItem = { productName: string; unitPrice: number; qty: number; lineTotal: number };
 
+export async function insertWithUniqueCode(
+  tryInsert: (code: string) => Promise<number>,
+  makeCode: () => string = generateOrderCode
+): Promise<number | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await tryInsert(makeCode());
+    } catch (e) {
+      const err = e as { code?: string; cause?: { code?: string } };
+      const isDup =
+        err?.code === "ER_DUP_ENTRY" ||
+        err?.cause?.code === "ER_DUP_ENTRY" ||
+        String(e).includes("ER_DUP_ENTRY") ||
+        String(e).includes("Duplicate entry");
+      if (isDup && attempt < 2) continue; // kode tabrakan, coba lagi
+      throw e;
+    }
+  }
+  return null;
+}
+
 export function orderRoutes(deps: AppDeps): Hono {
   const db = drizzle(deps.pool, { schema, mode: "default" });
 
@@ -60,44 +81,41 @@ export function orderRoutes(deps: AppDeps): Hono {
     const memberId = memberIdFromCookie(c, deps.env);
 
     // insert dengan retry kode unik
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const [result] = await db
-          .insert(schema.orders)
-          .values({
-            code: generateOrderCode(),
-            memberId: memberId ?? null,
-            customerName: input.customerName,
-            customerEmail: input.customerEmail,
-            customerPhone: input.customerPhone,
-            shippingAddress: input.shippingAddress,
-            subtotal,
-            shippingFee,
-            total: subtotal + shippingFee,
-            status: "pending",
-          });
-        const orderId = result.insertId;
-        await db.insert(schema.orderItems).values(
-          lineItems.map((li) => ({
-            orderId,
-            productId: null,
-            ...li,
-          }))
-        );
-        // ambil kembali kode yang benar-benar tersimpan (retry bisa ganti kode)
-        const [row] = await db
-          .select({ code: schema.orders.code })
-          .from(schema.orders)
-          .where(eq(schema.orders.id, orderId))
-          .limit(1);
-        return c.json({ code: row?.code }, 201);
-      } catch (e) {
-        const msg = String(e);
-        if (msg.includes("ER_DUP_ENTRY") && attempt < 2) continue; // kode tabrakan, coba lagi
-        throw e;
-      }
+    const orderId = await insertWithUniqueCode(async (code) => {
+      const [result] = await db
+        .insert(schema.orders)
+        .values({
+          code,
+          memberId: memberId ?? null,
+          customerName: input.customerName,
+          customerEmail: input.customerEmail,
+          customerPhone: input.customerPhone,
+          shippingAddress: input.shippingAddress,
+          subtotal,
+          shippingFee,
+          total: subtotal + shippingFee,
+          status: "pending",
+        });
+      return result.insertId;
+    });
+    if (orderId === null) {
+      return c.json({ error: "INTERNAL" }, 500);
     }
-    return c.json({ error: "INTERNAL" }, 500);
+
+    await db.insert(schema.orderItems).values(
+      lineItems.map((li) => ({
+        orderId,
+        productId: null,
+        ...li,
+      }))
+    );
+    // ambil kembali kode yang benar-benar tersimpan (retry bisa ganti kode)
+    const [row] = await db
+      .select({ code: schema.orders.code })
+      .from(schema.orders)
+      .where(eq(schema.orders.id, orderId))
+      .limit(1);
+    return c.json({ code: row?.code }, 201);
   });
 
   routes.get("/orders/:code", async (c) => {

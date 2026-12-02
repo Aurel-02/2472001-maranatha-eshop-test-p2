@@ -148,6 +148,37 @@ describe("admin products CRUD", () => {
     });
     expect(res404.status).toBe(404);
   });
+
+  test("update produk aktif langsung tampil di list publik dengan nilai baru", async () => {
+    const app = buildApp({ pool, env, uploads: createS3Presigner(env) });
+    const createRes = await app.request("/api/admin/products", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: "Produk Lama",
+        description: "deskripsi awal",
+        price: 50000,
+        stock: 10,
+        imageUrl: "https://images.unsplash.com/photo-111?w=800",
+      }),
+    });
+    const { id } = (await createRes.json()) as { id: number };
+
+    const patchRes = await app.request(`/api/admin/products/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Produk Baru", price: 65000 }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const publicList = (await (await app.request("/api/products")).json()) as {
+      items: { id: number; name: string; price: number }[];
+    };
+    const found = publicList.items.find((p) => p.id === id);
+    expect(found).toBeDefined();
+    expect(found!.name).toBe("Produk Baru");
+    expect(found!.price).toBe(65000);
+  });
 });
 
 describe("POST /api/admin/uploads/presign", () => {
