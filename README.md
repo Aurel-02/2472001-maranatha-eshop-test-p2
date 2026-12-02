@@ -76,6 +76,8 @@ docker compose up -d mysql-test
 cd apps/api && bun test
 ```
 
+Panduan lengkap testing (peta test, konvensi, kontrak error, dan troubleshooting) tersedia di [docs/testing.md](docs/testing.md).
+
 ## Deploy dengan Docker (opsional)
 
 ```bash

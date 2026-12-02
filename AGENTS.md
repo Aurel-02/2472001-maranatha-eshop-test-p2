@@ -63,6 +63,7 @@ browser ──/api/*──▶ SvelteKit (Vite dev proxy or hooks.server.ts rever
 | `apps/web/src/routes/` | SvelteKit routes; SSR: `/`, `/products`, `/products/[id]`, `/order/[code]`; client-only: `/cart`, `/checkout`, `/login`, `/register`, `/admin` |
 | `packages/shared/` | `src/index.ts` only |
 | `scripts/smoke.sh` | curl-based E2E smoke (needs web+api running, seeded DB, `python3`) |
+| `docs/testing.md` | Panduan lengkap testing: peta test, cara jalan, konvensi, kontrak error, troubleshooting |
 | `docs/superpowers/` | Design spec + implementation plan (Indonesian); canonical for intent |
 
 ## Code Conventions & Common Patterns
